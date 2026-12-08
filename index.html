@@ -1027,6 +1027,9 @@
   .kstep.tag-final .ksout{color:var(--violet-ink)}
   .kn .qm{color:var(--ink-3); font-weight:700; font-size:10px; margin-left:2px}
   .kgnote{font-size:10.5px; color:var(--ink-3); margin:8px 0 0; line-height:1.6}
+  .kgnote .ksum{color:var(--ink); font-weight:800; font-variant-numeric:tabular-nums}
+  .kgnote .kwarn{display:block; margin-top:3px; color:var(--ink-2); font-weight:600}
+  .kgnote .kwarn::first-letter{color:var(--amber)}
   .kempty{padding:16px 4px; font-size:12px; color:var(--ink-3); line-height:1.6}
   .krawwrap .kmat{grid-template-columns:minmax(0,1fr) 74px 68px}
   .kraw-h{display:grid; grid-template-columns:minmax(0,1fr) 74px 68px; gap:7px; padding:0 0 6px; font-size:10.5px; font-weight:700; color:var(--ink-3)}
@@ -2274,6 +2277,23 @@
   var LS = "nobleprices:pin:";
 
   function fmt(n){ return Math.round(n).toLocaleString("ko-KR"); }
+  /* ── 원가 표시용 숫자 서식
+     예전에는 정수로 반올림한 fmt()만 써서 '조합 원가 14 × 5 = 72'처럼 곱셈이 안 맞아 보였다.
+     원가 쪽 숫자는 소수 둘째 자리까지 그대로 보여 주고, 딱 떨어지는 값은 정수로 보여 준다. */
+  function r2(v){ return Math.round((v + (v >= 0 ? 1e-9 : -1e-9)) * 100) / 100; }
+  function decTxt(v, dp){ return (+v.toFixed(dp)).toLocaleString("ko-KR", { maximumFractionDigits: dp }); }
+  function fmtAmt(v){ return decTxt(r2(v), 2); }
+  /* 단가 표시: 수량을 곱했을 때 금액과 딱 맞아떨어지는 가장 짧은 소수 자릿수를 고른다.
+     8.5 → 8.5, 14.4 → 14.4, 89/6 = 14.8333 → 14.833 (14.833 × 6 = 89) */
+  function rateDecimals(v, qty){
+    qty = qty || 1;
+    var target = r2(v * qty);
+    for (var dp = 0; dp <= 6; dp++){
+      if (Math.abs(r2(+v.toFixed(dp) * qty) - target) < 1e-6) return dp;
+    }
+    return 2;
+  }
+  function fmtRate(v, qty){ return decTxt(v, rateDecimals(v, qty)); }
   function dayCls(d){ return d > 0 ? "up" : (d < 0 ? "dn" : "flat"); }
   function dayTxt(d){ return d === 0 ? "0%" : (d > 0 ? "▲" + d + "%" : "▼" + Math.abs(d) + "%"); }
   function avgPct(v){
@@ -2721,7 +2741,7 @@
     outEl.title = step.out;
     head.appendChild(outEl);
     head.appendChild(mk("span", "rc-q", "1회 ×" + step.qty));
-    var cost = mk("span", "rc-cost", fmt(rcCraft(step, [step.out]) / (step.qty || 1)));
+    var cost = mk("span", "rc-cost", fmtRate(rcCraft(step, [step.out]) / (step.qty || 1), step.qty));
     cost.appendChild(mk("small", null, "/개"));
     cost.title = "이 단계 1회 조합으로 나오는 " + step.out + " 1개당 재료 원가";
     head.appendChild(cost);
@@ -2779,7 +2799,7 @@
     var miss = Object.keys(rcMissing(fs, [fs.out], {}));
     totalBox.hidden = false;
     totalBox.appendChild(mk("span", "k", "1개 제작 원가"));
-    totalBox.appendChild(mk("span", "v", fmt(total) + " 루블"));
+    totalBox.appendChild(mk("span", "v", fmtAmt(total) + " 루블"));
     totalBox.appendChild(mk("span", "rc-note", miss.length
       ? "시세 미확인 재료 " + miss.length + "종(" + miss.join(", ") + ")은 0으로 계산했어요."
       : "오늘 시세 · 게임 조합법 수량 기준"));
@@ -3427,6 +3447,28 @@
     if (!fs) return 0;
     return craftCost(prod, fs, [fs.out]) / (fs.qty || 1);
   }
+  /* 화면과 계산이 함께 쓰는 1개당 원가 (소수 둘째 자리까지)
+     한쪽은 반올림한 행을 더하고 다른 쪽은 원래 값을 더해 1~2전 어긋나던 부분을 막기 위해
+     모든 표시·계산이 이 값을 쓴다. */
+  function productUnitCost(prod){
+    return r2(RECIPES[prod] ? costOfProduct(prod) : manualCost(prod));
+  }
+  /* 행별 금액을 소수 둘째 자리로 맞추고, 화면에 보이는 행 금액의 합이 단계 총액과
+     정확히 같아지도록 반올림으로 생긴 끝수(1~2전)를 끝수가 큰 행부터 옮긴다.
+     → 사용자가 행 금액을 더해도 총액과 눈으로 맞아떨어진다. */
+  function balanceAmounts(raw, total){
+    var out = raw.map(function(v){ return r2(v); });
+    var diff = Math.round((r2(total) - out.reduce(function(a, b){ return a + b; }, 0)) * 100);
+    if (!diff || !out.length) return out;
+    var order = raw.map(function(v, i){ return { i: i, residue: Math.abs(v - r2(v)) }; })
+      .sort(function(a, b){ return b.residue - a.residue || raw[b.i] - raw[a.i]; });
+    var stepC = diff > 0 ? 0.01 : -0.01, left = Math.abs(diff), k = 0;
+    while (left > 0 && k < order.length * 3){
+      out[order[k % order.length].i] = r2(out[order[k % order.length].i] + stepC);
+      left--; k++;
+    }
+    return out;
+  }
   function collectRaw(prod, step, mult, out, stack){
     step.in.forEach(function(ing){
       var need = qtyOf(prod, step, ing.name) * mult;
@@ -3449,6 +3491,16 @@
   function fmtQty(v){
     if (Math.abs(v - Math.round(v)) < 0.005) return fmt(Math.round(v));
     return (Math.round(v * 100) / 100).toLocaleString("ko-KR");
+  }
+  /* 원재료 필요량 표시: 시세 × 필요량이 옆 금액과 맞아떨어지는 가장 짧은 자릿수를 고른다.
+     (1차 재료를 나눠 내려가면 2.6667 같은 값이 나오는데, 2.67로 줄이면 금액과 곱셈이 안 맞아 보인다) */
+  function fmtNeed(v, price){
+    if (price === null || price === undefined) return fmtQty(v);
+    var target = r2(price * v);
+    for (var dp = 0; dp <= 6; dp++){
+      if (Math.abs(r2(+v.toFixed(dp) * price) - target) < 1e-6) return decTxt(v, dp);
+    }
+    return decTxt(v, 2);
   }
   function manualCost(prod){
     var o = ovOf(prod), t = 0;
@@ -3501,11 +3553,12 @@
     renderCost();
   }
 
-  function ingRow(prod, step, ing, onDel){
+  function ingRow(prod, step, ing, onDel, shownAmount){
     var row = document.createElement("div");
     row.className = "kmat";
     row.setAttribute("data-name", ing.name);
     var isMid = !!STEP_BY_OUT[ing.name];
+    var qtyNow = qtyOf(prod, step, ing.name);
     row.appendChild(mk("span", "kstage " + (isMid ? "s1" : "sx"), isMid ? "조합" : "원료"));
     var nm = document.createElement("div");
     nm.className = "kmatname";
@@ -3523,7 +3576,7 @@
     var fixed = priceOf(ing.name);
     var unit = isMid ? unitCost(prod, ing.name, [step.out]) : fixed;
     var kuTxt;
-    if (isMid) kuTxt = "조합 원가 " + fmt(unit) + (fixed === null ? "" : " · 시세 " + fmt(fixed));
+    if (isMid) kuTxt = "조합 원가 " + fmtRate(unit, qtyNow) + (fixed === null ? "" : " · 시세 " + fmt(fixed));
     else kuTxt = (fixed === null ? "시세 없음" : fmt(fixed) + " 루블/개");
     var kuEl = mk("span","ku", kuTxt);
     if (isMid) kuEl.title = "이 재료를 직접 만들 때 1개당 원가예요. 옆 숫자는 시세표의 고정 시세.";
@@ -3533,7 +3586,7 @@
     var qf = mk("div","field small kmatqty");
     var inp = document.createElement("input");
     inp.type = "text"; inp.inputMode = "numeric";
-    inp.value = String(qtyOf(prod, step, ing.name));
+    inp.value = String(qtyNow);
     inp.setAttribute("aria-label", ing.name + " 수량");
     inp.oninput = function(){ this.value = this.value.replace(/[^0-9]/g, ""); };
     inp.onchange = function(){
@@ -3546,8 +3599,8 @@
     inp.onkeydown = function(e){ if (e.key === "Enter"){ e.preventDefault(); this.blur(); } };
     qf.appendChild(inp);
     row.appendChild(qf);
-    var per = (unit || 0) * qtyOf(prod, step, ing.name);
-    row.appendChild(mk("span","ktot", fmt(per)));
+    var per = (unit || 0) * qtyNow;
+    row.appendChild(mk("span","ktot", fmtAmt(shownAmount === undefined || shownAmount === null ? per : shownAmount)));
     if (onDel){
       var del = mk("button","del","✕");
       del.type = "button";
@@ -3605,13 +3658,18 @@
       sum.appendChild(mk("span", "ksout", step.out));
       sum.appendChild(mk("span", "ksq", "1회 ×" + step.qty));
       var per = craftCost(prod, step, [step.out]) / (step.qty || 1);
-      sum.appendChild(mk("span", "kscost", fmt(per) + "/개"));
+      sum.appendChild(mk("span", "kscost", fmtRate(per, step.qty) + "/개"));
       d.appendChild(sum);
       var cf = craftTableEl(step);
       if (cf) d.appendChild(cf);
       var rows = document.createElement("div");
       rows.className = "krows";
-      step.in.forEach(function(ing){ rows.appendChild(ingRow(prod, step, ing)); });
+      var rowsData = step.in.map(function(ing){
+        var u = unitCost(prod, ing.name, [step.out]);
+        return { ing: ing, amount: (u || 0) * qtyOf(prod, step, ing.name) };
+      });
+      var shown = balanceAmounts(rowsData.map(function(d2){ return d2.amount; }), craftCost(prod, step, [step.out]));
+      rowsData.forEach(function(d2, i){ rows.appendChild(ingRow(prod, step, d2.ing, null, shown[i])); });
       d.appendChild(rows);
       tree.appendChild(d);
     });
@@ -3624,8 +3682,10 @@
     box.innerHTML = "";
     var list = rawList(prod);
     if (!list.length){ if (note) note.textContent = ""; return; }
-    var total = 0, noPrice = [];
-    list.forEach(function(r){
+    var rawAmts = list.map(function(r){ return (r.price || 0) * r.qty; });
+    var shown = balanceAmounts(rawAmts, productUnitCost(prod));
+    var noPrice = [];
+    list.forEach(function(r, ri){
       var row = document.createElement("div");
       row.className = "kmat";
       var nm = document.createElement("div");
@@ -3644,16 +3704,19 @@
       tx.appendChild(mk("span","ku", r.price === null ? "시세 없음" : fmt(r.price) + " 루블/개"));
       nm.appendChild(tx);
       row.appendChild(nm);
-      row.appendChild(mk("span","ktot", fmtQty(r.qty)));
-      var sub = (r.price || 0) * r.qty;
-      total += sub;
-      row.appendChild(mk("span","ktot", fmt(sub)));
+      row.appendChild(mk("span","ktot", fmtNeed(r.qty, r.price)));
+      row.appendChild(mk("span","ktot", fmtAmt(shown[ri])));
       if (r.price === null) noPrice.push(r.name);
       box.appendChild(row);
     });
     if (note){
-      note.textContent = "원재료 합계 " + fmt(total) + " 루블" +
-        (noPrice.length ? " · 시세가 없어 0으로 계산한 재료: " + noPrice.join(", ") : "");
+      note.innerHTML = "";
+      note.appendChild(document.createTextNode("원재료 합계 "));
+      note.appendChild(mk("b", "ksum", fmtAmt(productUnitCost(prod)) + " 루블"));
+      if (noPrice.length){
+        var wl = mk("span", "kwarn", "⚠ 시세가 없어 0 루블로 계산한 재료 " + noPrice.length + "종: " + noPrice.join(", "));
+        note.appendChild(wl);
+      }
     }
   }
 
@@ -3699,41 +3762,42 @@
   function recalcCost(){
     var it = kProduct();
     var prod = it.name;
-    var unitCostVal = RECIPES[prod] ? costOfProduct(prod) : manualCost(prod);
+    var unitCostVal = productUnitCost(prod);
     var qty = kState.qty;
     var mult = kState.place === "ship" ? 2 : 1;
-    var gross = it.price * qty * mult;
-    if (kState.place === "bulk") gross = gross * (1 + kState.bonus / 100);
+    var gross = r2(it.price * qty * mult);
+    if (kState.place === "bulk") gross = r2(gross * (1 + kState.bonus / 100));
     var rate = Math.max(0, kState.rate - (kState.honor ? 5 : 0));
     var tax = Math.round(gross * rate / 100);
-    var net = gross - tax;
-    var cost = unitCostVal * qty;
-    var profit = net - cost;
+    var net = r2(gross - tax);
+    var cost = r2(unitCostVal * qty);
+    var profit = r2(net - cost);
     var margin = gross > 0 ? (profit / gross * 100) : 0;
-    var reserve = (rate < 35 && kState.rate !== 20) ? tax * 0.07 : 0;
+    var reserve = (rate < 35 && kState.rate !== 20) ? r2(tax * 0.07) : 0;
 
     var rc = document.getElementById("kResult");
     rc.className = "resultcard" + (profit < 0 ? " loss" : "");
     document.getElementById("kHeadline").textContent = (profit < 0 ? "순손실 · " : "순이익 · ") + fmt(qty) + "개 제작 판매";
-    document.getElementById("kNet").innerHTML = fmt(profit) + "<small>루블</small>";
-    document.getElementById("kSub").textContent = "실수령 " + fmt(net) + " − 원가 " + fmt(cost);
+    document.getElementById("kNet").innerHTML = fmtAmt(profit) + "<small>루블</small>";
+    document.getElementById("kSub").textContent = "실수령 " + fmtAmt(net) + " − 원가 " + fmtAmt(cost);
 
-    document.getElementById("kUnitCost").textContent = fmt(unitCostVal) + " 루블";
-    document.getElementById("kGross").textContent = fmt(gross) + " 루블";
+    document.getElementById("kUnitCost").textContent = fmtAmt(unitCostVal) + " 루블";
+    document.getElementById("kGross").textContent = fmtAmt(gross) + " 루블";
     document.getElementById("kRate").textContent = rate + "%";
-    document.getElementById("kTax").textContent = (tax > 0 ? "−" : "") + fmt(tax) + " 루블";
-    document.getElementById("kReserve").textContent = reserve > 0 ? fmt(reserve) + " 루블" : "—";
-    document.getElementById("kNetOut").textContent = fmt(net) + " 루블";
-    document.getElementById("kCostTotal").textContent = fmt(cost) + " 루블";
-    document.getElementById("kNetRow").textContent = fmt(profit) + " 루블";
+    document.getElementById("kTax").textContent = (tax > 0 ? "−" : "") + fmtAmt(tax) + " 루블";
+    document.getElementById("kReserve").textContent = reserve > 0 ? fmtAmt(reserve) + " 루블" : "—";
+    document.getElementById("kNetOut").textContent = fmtAmt(net) + " 루블";
+    document.getElementById("kCostTotal").textContent = fmtAmt(cost) + " 루블";
+    document.getElementById("kNetRow").textContent = fmtAmt(profit) + " 루블";
     document.getElementById("kMargin").textContent = (margin > 0 ? "+" : "") + (Math.round(margin * 10) / 10) + "%";
     document.getElementById("kMargin").className = margin > 0 ? "up" : (margin < 0 ? "dn" : "");
     document.getElementById("kPlaceTag").textContent =
       kState.place === "bulk" ? "대량상점 +" + kState.bonus + "%" : (kState.place === "ship" ? "무역항 교역선 ×2" : "공업품 판매소");
 
     var notes = [];
-    notes.push("1개당 원가 " + fmt(unitCostVal) + " 루블");
-    if (rate < 35 && kState.rate !== 20) notes.push("회사 적립금 " + fmt(reserve) + " 루블");
+    notes.push("1개당 원가 " + fmtAmt(unitCostVal) + " 루블");
+    if (rate < 35 && kState.rate !== 20) notes.push("회사 적립금 " + fmtAmt(reserve) + " 루블");
+    if (!(unitCostVal > 0)) notes.push("재료를 넣어야 원가가 계산돼요");
     if (profit < 0) notes.push("이 시세와 수량으로는 손해예요. 판매처나 수량을 바꿔 보세요");
     document.getElementById("kNote").textContent = notes.join(" · ");
   }
